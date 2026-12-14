@@ -51,17 +51,57 @@ def pick(candidates):
     return max(candidates, key=score)
 
 
-def main():
-    text = pick(CANDIDATES)
-    # Gate self-check: 1-160 chars, not only whitespace, single line.
-    assert 1 <= len(text) <= 160, f"entry is {len(text)} chars"
+def validate_entry(text):
+    """Fail closed unless *text* satisfies every part of the gate.
+
+    The gate is stricter than the scoring rubric: scoring only ranks
+    candidates, while this check is the last line of defence before
+    anything reaches disk.  A line that is over-length, padded,
+    multi-line, multi-sentence, or built on a stock cliché must never
+    be written, even if a future candidate edit makes it score highest.
+    """
+    assert isinstance(text, str), "entry must be text"
+    assert 1 <= len(text) <= 160, f"entry is {len(text)} chars, gate is 1-160"
     assert text.strip(), "entry is only whitespace"
-    assert "\n" not in text, "entry must be one line"
+    # No padding: judges read the raw file, so stray leading/trailing
+    # whitespace would waste gate characters and look unfinished.
+    assert text == text.strip(), "entry must not have leading/trailing whitespace"
+    # One line means no line breaks of any flavour, and no tabs either:
+    # the excuse has to read as a single sayable sentence.
+    assert not re.search(r"[\r\n\t]", text), "entry must be one line"
+    assert "  " not in text, "entry must not contain double spaces"
+    # Exactly one sentence: a single terminal mark, at the very end.
+    assert text[-1] in ".!?", "entry must end with terminal punctuation"
+    assert len(re.findall(r"[.!?]", text)) == 1, "entry must be one sentence"
+    # The brief asks for an apology up front and freshness over clichés;
+    # enforce both here so a cliché can never slip through on points.
+    assert text.startswith("Sorry I'm late"), "entry must open with the apology"
+    lowered = text.lower()
+    for cliche in CLICHES:
+        assert cliche not in lowered, f"entry leans on cliché: {cliche!r}"
+    # Round-trip through UTF-8 so an unencodable character fails here,
+    # with a clear message, instead of halfway through the write.
+    assert text.encode("utf-8").decode("utf-8") == text, "entry is not clean UTF-8"
+    return text
+
+
+def main():
+    text = validate_entry(pick(CANDIDATES))
     out_dir = os.environ.get("MAKEFUN_OUTPUT_DIR", "/output")
     os.makedirs(out_dir, exist_ok=True)
     path = os.path.join(out_dir, "entry.txt")
-    with open(path, "w", encoding="utf-8") as f:
-        f.write(text)
+    with open(path, "w", encoding="utf-8", newline="") as f:
+        written = f.write(text)
+        assert written == len(text), f"wrote {written} of {len(text)} chars"
+        f.flush()
+        os.fsync(f.fileno())
+    # Read-back verification: what is on disk, byte for byte, must be
+    # exactly the validated entry — no truncation, no added newline,
+    # no encoding drift.  Re-run the full gate on the bytes read back.
+    with open(path, "rb") as f:
+        raw = f.read()
+    assert raw == text.encode("utf-8"), "entry.txt on disk differs from validated entry"
+    validate_entry(raw.decode("utf-8"))
 
 
 if __name__ == "__main__":
